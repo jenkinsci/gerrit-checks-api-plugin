@@ -55,6 +55,7 @@ public class DirectCheckRunCollector implements CheckRunCollector {
     private static final int MAX_DOWNSTREAM_DEPTH = 10;
     private static final int MAX_RECENT_BUILDS_PER_JOB = 100;
     private static final String GERRIT_EVENT_TYPE = "GERRIT_EVENT_TYPE";
+    private static final String CHANGE_MERGED_EVENT = "change-merged";
 
   private final Jenkins jenkins;
   private final Provider<SearchBackendManager> managerProvider;
@@ -100,8 +101,9 @@ public class DirectCheckRunCollector implements CheckRunCollector {
     SearchBackendManager manager = getSearchBackendManager();
     try (ACLContext ctx = ACL.as2(ACL.SYSTEM2)) {
       Map<Job<?, ?>, List<Run>> hits =
-          queryRuns(String.format("p:\"refs/changes/%s\" -p:\"change-merged\"", ps.toRef()), manager).stream()
+          queryRuns(String.format("p:\"refs/changes/%s\"", ps.toRef()), manager).stream()
               .filter(DirectCheckRunCollector::isTriggeredByGerritEvent)
+              .filter(run -> !isChangeMergedEvent(run))
               .sorted(Comparator.comparing(Run::getNumber))
               .collect(Collectors.groupingBy(Run::getParent));
 
@@ -133,17 +135,36 @@ public class DirectCheckRunCollector implements CheckRunCollector {
    * which distinguishes real trigger events from such look-alikes.
    */
   private static boolean isTriggeredByGerritEvent(Run<?, ?> run) {
-    ParametersAction parameters = run.getAction(ParametersAction.class);
-    ParameterValue eventType =
-        parameters == null ? null : parameters.getParameter(GERRIT_EVENT_TYPE);
-    Object value = eventType == null ? null : eventType.getValue();
-    if (value == null || value.toString().trim().isEmpty()) {
+    String eventType = gerritEventType(run);
+    if (eventType == null || eventType.isEmpty()) {
       LOG.debug(String.format(
           "Ignoring run %s: no non-empty %s parameter found",
           run.getExternalizableId(), GERRIT_EVENT_TYPE));
       return false;
     }
     return true;
+  }
+
+  /**
+   * Checks that the run was triggered by the change-merged event.
+   *
+   * <p>Such a run is not a verification of the patchset: it runs once the change has been
+   * merged, carries the change ref as well, and would otherwise be reported as a check of the
+   * patchset. The event is read from the parameter rather than excluded with a Lucene query,
+   * because the query matches the parameter text as a whole: a run whose subject mentions the
+   * same words, e.g. "Avoid to fail if the change was merged", would be excluded as well.
+   */
+  private static boolean isChangeMergedEvent(Run<?, ?> run) {
+    return CHANGE_MERGED_EVENT.equals(gerritEventType(run));
+  }
+
+  /** The event type gerrit-trigger passed to the run, or null when there is none. */
+  private static String gerritEventType(Run<?, ?> run) {
+    ParametersAction parameters = run.getAction(ParametersAction.class);
+    ParameterValue eventType =
+        parameters == null ? null : parameters.getParameter(GERRIT_EVENT_TYPE);
+    Object value = eventType == null ? null : eventType.getValue();
+    return value == null ? null : value.toString().trim();
   }
 
   @SuppressWarnings("rawtypes")

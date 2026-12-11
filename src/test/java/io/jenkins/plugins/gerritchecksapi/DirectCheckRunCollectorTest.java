@@ -246,7 +246,7 @@ class DirectCheckRunCollectorTest {
   }
 
   @Test
-  void collectFor_gerritTrigger_queryExcludesMergedChanges() {
+  void collectFor_gerritTrigger_queriesThePatchsetRefOnly() {
     when(jenkins.getPlugin("gerrit-trigger")).thenReturn(mock(hudson.Plugin.class));
     when(jenkins.getPlugin("gerrit-code-review")).thenReturn(null);
 
@@ -264,8 +264,53 @@ class DirectCheckRunCollectorTest {
 
     ArgumentCaptor<String> queryCaptor = ArgumentCaptor.forClass(String.class);
     verify(manager).getHits(queryCaptor.capture(), anyBoolean());
-    assertEquals("p:\"refs/changes/01/1/1\" -p:\"change-merged\"",
-        queryCaptor.getValue());
+    assertEquals("p:\"refs/changes/01/1/1\"", queryCaptor.getValue(),
+        "The change-merged event is filtered on the parameter, not in the query, which "
+            + "matches its words anywhere in the build parameters");
+  }
+
+  @Test
+  void collectFor_changeMergedRun_isIgnored() {
+    when(jenkins.getPlugin("gerrit-trigger")).thenReturn(mock(hudson.Plugin.class));
+    when(jenkins.getPlugin("gerrit-code-review")).thenReturn(null);
+
+    Job job = mockJob("trigger-job", "trigger-job");
+    Run run = mockRun("trigger-job", 5, job, gerritParameters("change-merged"));
+
+    when(manager.getHits(anyString(), anyBoolean()))
+        .thenReturn(Collections.singletonList(mockHit("trigger-job", "trigger-job#5")));
+    when(jenkins.getItemByFullName("trigger-job", Job.class)).thenReturn(job);
+    when(job.getBuild("5")).thenReturn(run);
+
+    Map<Job<?, ?>, List<CheckRun>> result = collector.collectFor(PatchSetId.create(1, 1));
+
+    assertTrue(result.isEmpty(),
+        "Runs triggered by the change-merged event must not be collected");
+  }
+
+  @Test
+  void collectFor_patchsetRunWhoseParametersMentionChangeMerged_isCollected() {
+    when(jenkins.getPlugin("gerrit-trigger")).thenReturn(mock(hudson.Plugin.class));
+    when(jenkins.getPlugin("gerrit-code-review")).thenReturn(null);
+
+    Job job = mockJob("trigger-job", "trigger-job");
+    Run run = mockRun("trigger-job", 5, job, new ParametersAction(
+        new StringParameterValue("GERRIT_EVENT_TYPE", "patchset-created"),
+        new StringParameterValue("GERRIT_CHANGE_SUBJECT",
+            "GerritClient: Avoid to fail if the change was merged")));
+
+    when(manager.getHits(anyString(), anyBoolean()))
+        .thenReturn(Collections.singletonList(mockHit("trigger-job", "trigger-job#5")));
+    when(jenkins.getItemByFullName("trigger-job", Job.class)).thenReturn(job);
+    when(job.getBuild("5")).thenReturn(run);
+    when(triggerFactory.create(any(), any(), any(), anyInt()))
+        .thenReturn(createPlainCheckRun(1, 1, "trigger-job#5"));
+
+    Map<Job<?, ?>, List<CheckRun>> result = collector.collectFor(PatchSetId.create(1, 1));
+
+    assertEquals(1, result.size(),
+        "A patchset-created run must not be excluded because its parameters mention "
+            + "the change-merged event");
   }
 
   @Test
